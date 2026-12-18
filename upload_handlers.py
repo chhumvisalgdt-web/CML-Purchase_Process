@@ -135,7 +135,8 @@ async def _send_template(q, context, idx):
 
     caption = (f"{CATEGORY_LABEL[category]} template for {html.escape(supplier)} "
                f"\u2014 {built['n_items']} items.\n"
-               f"Fill in the shaded cells only: item, quantity, note. Pick the "
+               f"Fill in the shaded cells only: "
+               f"{'item, description, quantity' if category == CAT_OTHER else 'item, quantity, note'}. Pick the "
                f"item from the drop-down list \u2014 the code fills itself in. "
                f"Maximum {MAX_LINES} lines.")
     if built.get("n_no_price"):

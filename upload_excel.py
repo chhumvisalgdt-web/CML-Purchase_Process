@@ -24,11 +24,20 @@ from upload_validate import (CAT_OTHER, CAT_REAGENT, CATEGORY_LABEL, MAX_LINES,
 # input cells are unchanged (B, F, G), so the reader is identical for both
 # versions and a 1.0 file already in someone's Downloads folder still parses --
 # its B cell simply carries a code, which resolve_key() still honours.
+#
+# 3.0 (Other list only): the free-text column is called "Description" and sits
+# right after Item, in C, so the requester describes the purchase next to the
+# thing she picked. Everything from Material Code to Qty moved one column
+# right. The Reagent template keeps the 2.0 layout. Files already in
+# circulation are told apart by the header row (see _layout_of), never by the
+# version cell alone, so a 2.0 Other file still parses with Qty in F.
 TEMPLATE_VERSION = "2.0"
+TEMPLATE_VERSION_OTHER = "3.0"
 SHEET_NAME = "PO Request"
 MASTER_SHEET = "Master"
 DATA_FIRST = 8
 DATA_LAST = DATA_FIRST + MAX_LINES - 1
+HEAD_ROW = DATA_FIRST - 1
 COL_ITEM, COL_QTY, COL_NOTE = 2, 6, 7
 COL_CODE = COL_ITEM  # the reader's name for column B, whatever it now holds
 META_CELLS = {"version": "B5", "generated": "D5", "category": "F5",
@@ -54,6 +63,37 @@ HEADERS = ["No.", "Item", "Material Code (auto)", "Supplier (auto)",
            "Pack (auto)", "Qty", "Note", "Also sold by (auto)", "Diff (auto)"]
 WIDTHS = [6, 52, 20, 26, 16, 9, 30, 26, 12]
 LAST_COL = "I"
+
+# One layout per template shape. "lookups" pairs a sheet column with the
+# Master-tab column it pulls from. "qty_letter" feeds the whole-number check.
+LAYOUT_V2 = {
+    "version": TEMPLATE_VERSION,
+    "headers": HEADERS, "widths": WIDTHS,
+    "item": COL_ITEM, "qty": COL_QTY, "note": COL_NOTE,
+    "note_label": "Note", "qty_letter": "F",
+    "lookups": ((3, "B"), (4, "C"), (5, "D"), (8, "E"), (9, "F")),
+}
+LAYOUT_OTHER = {
+    "version": TEMPLATE_VERSION_OTHER,
+    "headers": ["No.", "Item", "Description", "Material Code (auto)",
+                "Supplier (auto)", "Pack (auto)", "Qty",
+                "Also sold by (auto)", "Diff (auto)"],
+    "widths": [6, 52, 30, 20, 26, 16, 9, 26, 12],
+    "item": 2, "qty": 7, "note": 3,
+    "note_label": "Description", "qty_letter": "G",
+    "lookups": ((4, "B"), (5, "C"), (6, "D"), (8, "E"), (9, "F")),
+}
+
+
+def layout_for(category):
+    return LAYOUT_OTHER if category == CAT_OTHER else LAYOUT_V2
+
+
+def _layout_of(ws):
+    """Which shape an uploaded file has, read from its (locked) header row.
+    Only the 3.0 Other template has "Description" in C7."""
+    head = str(ws.cell(row=HEAD_ROW, column=3).value or "").strip().casefold()
+    return LAYOUT_OTHER if head == "description" else LAYOUT_V2
 
 
 def _lookup(key_cell, master_col, n_master):
@@ -84,6 +124,7 @@ def build_template(index, category, supplier, out_path=None):
     no_price = sum(1 for r in candidates
                    if not (r["unit_price"] and r["unit_price"] > 0))
 
+    lay = layout_for(category)
     wb = Workbook()
     ws = wb.active
     ws.title = SHEET_NAME
@@ -96,9 +137,11 @@ def build_template(index, category, supplier, out_path=None):
     ws.row_dimensions[1].height = 24
 
     for i, text in enumerate((
-            "Fill in only the shaded cells: Item, Qty and Note. Pick the item "
-            "from the drop-down list -- Material Code, Supplier and Pack fill "
-            "in by themselves.",
+            (f"Fill in only the shaded cells: Item, {lay['note_label']} and Qty. "
+             if lay is LAYOUT_OTHER else
+             "Fill in only the shaded cells: Item, Qty and Note. ") +
+            "Pick the item from the drop-down list -- Material Code, Supplier "
+            "and Pack fill in by themselves.",
             f"Maximum {MAX_LINES} line items per order. Need more? Send a second "
             "file - each file becomes its own PO.",
             "Do not add or delete rows, rename the tabs, or edit the Master tab. "
@@ -117,16 +160,17 @@ def build_template(index, category, supplier, out_path=None):
                        ("E5", "List")):
         ws[ref] = label
         ws[ref].font = Font(name=FONT, size=9, bold=True, color=MUTED)
-    ws[META_CELLS["version"]] = TEMPLATE_VERSION
+    ws[META_CELLS["version"]] = lay["version"]
     ws[META_CELLS["generated"]] = local_now().strftime("%d-%b-%Y %H:%M")
     ws[META_CELLS["category"]] = CATEGORY_LABEL[category]
     ws[META_CELLS["supplier"]] = supplier
     for ref in META_CELLS.values():
         ws[ref].font = Font(name=FONT, size=9, color=MUTED)
 
-    for i, (head, width) in enumerate(zip(HEADERS, WIDTHS), start=1):
+    for i, (head, width) in enumerate(zip(lay["headers"], lay["widths"]),
+                                      start=1):
         ws.column_dimensions[get_column_letter(i)].width = width
-        c = ws.cell(row=7, column=i, value=head)
+        c = ws.cell(row=HEAD_ROW, column=i, value=head)
         c.font = Font(name=FONT, size=10, bold=True, color="FFFFFF")
         c.fill = HEAD_FILL
         c.alignment = Alignment(horizontal="center", vertical="center")
@@ -140,17 +184,18 @@ def build_template(index, category, supplier, out_path=None):
         no.font = Font(name=FONT, size=10, color=MUTED)
         no.alignment = Alignment(horizontal="center")
         no.border = BOX
-        for col in (COL_ITEM, COL_QTY, COL_NOTE):
+        for col in (lay["item"], lay["qty"], lay["note"]):
             c = ws.cell(row=r, column=col)
             c.font = Font(name=FONT, size=10, color=INPUT_BLUE)
             c.fill = INPUT_FILL
             c.border = BOX
             c.protection = Protection(locked=False)
-            if col == COL_QTY:
+            if col == lay["note"]:
+                c.alignment = Alignment(wrap_text=True, vertical="top")
+            if col == lay["qty"]:
                 c.alignment = Alignment(horizontal="center")
                 c.number_format = "0"
-        for col_i, master_col in ((3, "B"), (4, "C"), (5, "D"),
-                                  (8, "E"), (9, "F")):
+        for col_i, master_col in lay["lookups"]:
             f = ws.cell(row=r, column=col_i,
                         value=_lookup(f"$B{r}", master_col, n))
             f.font = Font(name=FONT, size=10, color=INK)
@@ -177,7 +222,7 @@ def build_template(index, category, supplier, out_path=None):
                          errorTitle="Invalid quantity",
                          error="Quantity must be a whole number of 1 or more.")
     ws.add_data_validation(dvq)
-    dvq.add(f"F{DATA_FIRST}:F{DATA_LAST}")
+    dvq.add(f"{lay['qty_letter']}{DATA_FIRST}:{lay['qty_letter']}{DATA_LAST}")
 
     ws.protection.sheet = True
     ws.protection.selectLockedCells = False
@@ -244,18 +289,19 @@ def read_request(data):
             f"That workbook has no \u201c{SHEET_NAME}\u201d sheet. Please use the "
             f"template I sent you.")
     ws = wb[SHEET_NAME]
+    lay = _layout_of(ws)
 
     rows = []
     for r in range(DATA_FIRST, DATA_LAST + 1):
         rows.append({"row_no": r,
-                     "code": ws.cell(row=r, column=COL_CODE).value,
-                     "qty": ws.cell(row=r, column=COL_QTY).value,
-                     "note": ws.cell(row=r, column=COL_NOTE).value})
+                     "code": ws.cell(row=r, column=lay["item"]).value,
+                     "qty": ws.cell(row=r, column=lay["qty"]).value,
+                     "note": ws.cell(row=r, column=lay["note"]).value})
 
     below = 0
     for r in range(DATA_LAST + 2, min(ws.max_row, DATA_LAST + 60) + 1):
-        code = ws.cell(row=r, column=COL_CODE).value
-        qty = ws.cell(row=r, column=COL_QTY).value
+        code = ws.cell(row=r, column=lay["item"]).value
+        qty = ws.cell(row=r, column=lay["qty"]).value
         if norm_code(code) and qty is not None and str(qty).strip():
             below += 1
 
@@ -321,7 +367,10 @@ def write_report(result, meta, out_path=None):
                       color="A32D2D" if text.startswith("Warning") else MUTED)
 
     head = 3 + len(lines)
-    for i, (h, w) in enumerate(zip(REPORT_HEADERS, REPORT_WIDTHS), start=1):
+    headers = list(REPORT_HEADERS)
+    if meta.get("template_category") == CAT_OTHER:
+        headers[headers.index("Note")] = "Description"
+    for i, (h, w) in enumerate(zip(headers, REPORT_WIDTHS), start=1):
         ws.column_dimensions[get_column_letter(i)].width = w
         c = ws.cell(row=head, column=i, value=h)
         c.font = Font(name=FONT, size=10, bold=True, color="FFFFFF")

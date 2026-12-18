@@ -107,7 +107,7 @@ def test_supplier_conflict_uses_first_line_as_anchor():
 
 
 def test_mixed_category_blocks():
-    res = uv.validate(rows(("11533", 1, ""), ("OF-0001", 5, "")), IDX)
+    res = uv.validate(rows(("11533", 1, ""), ("OF-0001", 5, "office use")), IDX)
     assert statuses(res) == [uv.STATUS_OK, uv.STATUS_MIXED_CATEGORY]
 
 
@@ -611,3 +611,80 @@ def test_orderable_rows_offers_only_what_a_name_can_identify():
     # HBs Ag: name shared by two packs. TBC REAGENT: no price. Sorted by name.
     assert offered == ["ALBUMIN (Std Inc) (1x250mL)",
                        "alpha-AMYLASE - DIRECT 5x5mL"]
+
+
+# ---------- Other: Description column (template 3.0) ----------
+
+def test_other_line_without_description_blocks():
+    res = uv.validate(rows(("OF-0001", 2, "   ")), IDX)
+    assert res.blocked
+    assert statuses(res) == [uv.STATUS_MISSING_DESCRIPTION]
+    assert "Description is required" in res.report[0]["message"]
+
+
+def test_other_line_with_description_passes_and_travels_as_the_note():
+    res = uv.validate(rows(("OF-0001", 2, "Printer paper for reception")), IDX)
+    assert not res.blocked
+    assert res.items[0]["variant_reason"] == "Printer paper for reception"
+
+
+def test_reagent_line_still_needs_no_note():
+    res = uv.validate(rows(("11533", 1, "")), IDX)
+    assert not res.blocked
+
+
+def _fill(ws, r, item, a, b, a_col, b_col):
+    ws.cell(row=r, column=2, value=item)
+    ws.cell(row=r, column=a_col, value=a)
+    ws.cell(row=r, column=b_col, value=b)
+
+
+def test_other_template_puts_description_after_item_and_reads_back():
+    from io import BytesIO
+    from openpyxl import load_workbook
+    import upload_excel as xl
+    built = xl.build_template(IDX, uv.CAT_OTHER, "BOM CO.,LTD")
+    wb = load_workbook(BytesIO(built["bytes"]))
+    ws = wb[xl.SHEET_NAME]
+    heads = [ws.cell(row=7, column=c).value for c in range(1, 10)]
+    assert heads[:4] == ["No.", "Item", "Description", "Material Code (auto)"]
+    assert heads[6] == "Qty"
+    assert ws["B5"].value == "3.0"
+    assert ws.cell(row=8, column=3).protection.locked is False
+    assert ws.cell(row=8, column=4).value.startswith("=IF($B8")
+    ws.cell(row=8, column=2, value="A4 paper")
+    ws.cell(row=8, column=3, value="For reception")
+    ws.cell(row=8, column=7, value=3)
+    buf = BytesIO(); wb.save(buf)
+    got, meta = xl.read_request(buf.getvalue())
+    assert got[0]["code"] == "A4 paper"
+    assert got[0]["note"] == "For reception"
+    assert got[0]["qty"] == 3
+    assert meta["template_version"] == "3.0"
+
+
+def test_reagent_template_keeps_the_old_layout():
+    from io import BytesIO
+    from openpyxl import load_workbook
+    import upload_excel as xl
+    built = xl.build_template(IDX, uv.CAT_REAGENT, "BOM CO.,LTD")
+    ws = load_workbook(BytesIO(built["bytes"]))[xl.SHEET_NAME]
+    assert ws.cell(row=7, column=6).value == "Qty"
+    assert ws.cell(row=7, column=7).value == "Note"
+    assert ws["B5"].value == "2.0"
+
+
+def test_an_old_2_0_other_file_still_reads_qty_from_F():
+    from io import BytesIO
+    from openpyxl import Workbook
+    import upload_excel as xl
+    wb = Workbook(); ws = wb.active; ws.title = xl.SHEET_NAME
+    for i, h in enumerate(xl.HEADERS, 1):
+        ws.cell(row=7, column=i, value=h)
+    ws["B5"] = "2.0"; ws["F5"] = "Other"
+    ws.cell(row=8, column=2, value="A4 paper")
+    ws.cell(row=8, column=6, value=4)
+    ws.cell(row=8, column=7, value="old note")
+    buf = BytesIO(); wb.save(buf)
+    got, _ = xl.read_request(buf.getvalue())
+    assert (got[0]["qty"], got[0]["note"]) == (4, "old note")

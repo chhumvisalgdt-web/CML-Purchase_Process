@@ -43,12 +43,15 @@ STATUS_MIXED_CATEGORY = "mixed_category"
 # carried by two rows of one supplier's list at once.
 STATUS_AMBIGUOUS_NAME = "ambiguous_name"
 STATUS_UNKNOWN_LIST = "unknown_list"
+# Every Other line must say what the purchase is for: the item name alone
+# ("Other expense") tells an approver nothing.
+STATUS_MISSING_DESCRIPTION = "missing_description"
 
 BLOCKING = {
     STATUS_NOT_FOUND, STATUS_DUPLICATE_CODE, STATUS_NO_PRICE, STATUS_BAD_QTY,
     STATUS_MISSING_CODE, STATUS_DUPLICATE_LINE, STATUS_OVER_LIMIT,
     STATUS_SUPPLIER_CONFLICT, STATUS_MIXED_CATEGORY, STATUS_AMBIGUOUS_NAME,
-    STATUS_UNKNOWN_LIST,
+    STATUS_UNKNOWN_LIST, STATUS_MISSING_DESCRIPTION,
 }
 
 CATEGORY_LABEL = {CAT_REAGENT: "Laboratory consumption", CAT_OTHER: "Other"}
@@ -598,6 +601,13 @@ def validate(rows, index, max_lines=MAX_LINES, template_supplier=None,
             report.append(_report_row(
                 row_no, raw, STATUS_BAD_QTY,
                 "Quantity must be a whole number of 1 or more.", master))
+            continue
+
+        if master["category"] == CAT_OTHER and not note:
+            report.append(_report_row(
+                row_no, raw, STATUS_MISSING_DESCRIPTION,
+                f"{master['item']}: Description is required. Say what this "
+                f"purchase is for.", master))
             continue
 
         seen_codes[code] = row_no
